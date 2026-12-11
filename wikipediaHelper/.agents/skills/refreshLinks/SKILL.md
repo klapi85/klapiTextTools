@@ -26,4 +26,11 @@ Prepare a html page with all links found in the source. Results should be presen
  * opublikowany - if it's an URL then create clickable link to the external page.
 
 If any of those parameters does not exist, then leave the cell with "-".
+
+Below the table, add an editable 'textarea' with the full source (wikicode) of the article downloaded in Step 1, so links can be changed there. The source has to be passed to this step together with the extracted parameters. Escape it as HTML (at least '&', '<' and '>') so it shows exactly as on Wikipedia.
+
+Next to the textarea's heading add a "Copy" button that copies the (possibly edited) textarea content to the clipboard. Interactive features of the page live in a separate file, 'links.js' (next to refreshLinks.pl), which the page loads with a 'script' tag.
+
+In every row, the "data dostępu" cell has a small button next to the value. When it is pressed, it finds the related '{{cytuj stronę' template in the textarea and sets its 'data dostępu' parameter to the current date in format YYYY-MM-DD, replacing the old value (or adding the parameter if the template does not have it). The table cell shows the new date too. The template is found in the textarea's current text, so it still works after the textarea was edited (e.g. the link was changed).
+
 Save the html page to a file called 'links.html' and print the path to this file in an STD output.

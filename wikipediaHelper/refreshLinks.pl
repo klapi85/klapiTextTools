@@ -22,6 +22,11 @@
 ## Table columns: url, data dostępu, data, opublikowany (always present), then
 ## every other parameter found in any template, in order of first appearance.
 ## A missing or empty parameter is shown as "-"; URL values are clickable.
+## Below the table, an editable <textarea> holds the article's full wikicode.
+## The page loads links.js (next to this script) for its interactive features,
+## e.g. the "Copy" button for the wikicode and the "↻" buttons in the
+## 'data dostępu' column that set that parameter to today's date in the
+## textarea's wikicode.
 
 ## Usage:
 ##   perl refreshLinks.pl <article-name>            download and write links.html
@@ -35,12 +40,14 @@ use utf8;
 use open qw(:std :encoding(UTF-8));
 use Encode qw(decode encode);
 use File::Spec;
+use FindBin;
 use Getopt::Long;
 use HTTP::Tiny;
-use URI::Escape qw(uri_escape_utf8);
+use URI::Escape qw(uri_escape uri_escape_utf8);
 
 ## Columns that are always shown, in this order (see SKILL.md, step 3).
-my @FIXED_COLUMNS = ('url', 'data dostępu', 'data', 'opublikowany');
+my $ACCESS_DATE   = 'data dostępu';
+my @FIXED_COLUMNS = ('url', $ACCESS_DATE, 'data', 'opublikowany');
 
 my ($saveFile, $inputFile);
 my $outFile = 'links.html';
@@ -65,7 +72,7 @@ else
 }
 
 my @links = extractLinks($wikicode);
-writeFile($outFile, buildHtml($article, \@links));
+writeFile($outFile, buildHtml($article, \@links, $wikicode, jsSrc($outFile)));
 
 print "No links found in the source.\n" unless @links;
 print File::Spec->rel2abs($outFile), "\n";
@@ -211,10 +218,11 @@ sub splitTopLevel
 ## ---------------------------------------------------------------------------
 
 ## Builds the links.html page: a table with the fixed columns followed by every
-## other parameter found in any template (in order of first appearance).
+## other parameter found in any template (in order of first appearance), and
+## below it an editable <textarea> with the article's full wikicode.
 sub buildHtml
 {
-    my ($article, $links) = @_;
+    my ($article, $links, $wikicode, $jsSrc) = @_;
 
     my @columns = @FIXED_COLUMNS;
     my %seen    = map { $_ => 1 } @columns;
@@ -244,10 +252,11 @@ sub buildHtml
         $content = "<table>\n<tr>"
                  . join('', map { '<th>' . htmlEscape($_) . '</th>' } @columns)
                  . "</tr>\n";
-        for my $link (@$links)
+        for my $i (0 .. $#$links)
         {
+            my $link = $links->[$i];
             $content .= '<tr>'
-                      . join('', map { '<td>' . htmlCell($link->{$_}) . '</td>' } @columns)
+                      . join('', map { tableCell($_, $link, $i) } @columns)
                       . "</tr>\n";
         }
         $content .= "</table>\n";
@@ -256,6 +265,12 @@ sub buildHtml
     {
         $content = "<p>No links found in the source.</p>\n";
     }
+
+    ## The newline right after <textarea> is dropped by the HTML parser, so it
+    ## keeps a leading newline of the source from being lost.
+    $content .= qq{<h2>Wikicode <button type="button" id="copyWikicode">Copy</button></h2>\n}
+              . qq{<textarea id="wikicode" spellcheck="false">\n}
+              . htmlEscape($wikicode) . "</textarea>\n";
 
     return <<"HTML";
 <!DOCTYPE html>
@@ -268,7 +283,13 @@ body { font-family: sans-serif; margin: 2em; }
 table { border-collapse: collapse; }
 th, td { border: 1px solid #aaa; padding: 6px 10px; text-align: left; vertical-align: top; }
 th { background: #eee; }
+textarea { width: 100%; height: 30em; box-sizing: border-box; font-family: monospace; font-size: 0.9em; }
+h2 button { font-size: 0.6em; vertical-align: middle; margin-left: 0.5em; }
+td.accessDate { white-space: nowrap; }
+button.refreshDate { font-size: 0.75em; padding: 0 0.3em; margin-left: 0.3em; cursor: pointer; }
+td.updated { background: #dfd; }
 </style>
+<script src="$jsSrc" defer></script>
 </head>
 <body>
 <h1>$heading</h1>
@@ -277,7 +298,37 @@ $content</body>
 HTML
 }
 
-## One table cell: "-" when missing or empty, a link when the value is a URL,
+## The <script src> for links.js (kept next to this script), relative to the
+## directory of the generated page, so edits to links.js apply without
+## regenerating the page. The page must stay where it was written.
+sub jsSrc
+{
+    my ($outFile) = @_;
+    my $outDir = (File::Spec->splitpath(File::Spec->rel2abs($outFile)))[1];
+    my $rel    = File::Spec->abs2rel("$FindBin::RealBin/links.js", $outDir);
+    $rel = join('/', File::Spec->splitdir($rel));
+    return uri_escape($rel, '^A-Za-z0-9\-._~/');
+}
+
+## One <td> of the table for column $column of the $index-th link. The
+## 'data dostępu' cell also gets a button that sets the parameter to today's
+## date in the textarea's wikicode (see links.js). The button finds its
+## template by $index (templates in source order, as extractLinks counts them)
+## and checks it against data-url.
+sub tableCell
+{
+    my ($column, $link, $index) = @_;
+    return '<td>' . htmlCell($link->{$column}) . '</td>'
+        unless $column eq $ACCESS_DATE;
+
+    return '<td class="accessDate"><span class="value">'
+         . htmlCell($link->{$column}) . '</span>'
+         . qq{<button type="button" class="refreshDate" data-index="$index"}
+         . ' data-url="' . htmlEscape($link->{url}) . '"'
+         . qq{ title="Set to today's date in the wikicode">↻</button></td>};
+}
+
+## Cell content: "-" when missing or empty, a link when the value is a URL,
 ## otherwise the escaped value.
 sub htmlCell
 {
