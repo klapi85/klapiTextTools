@@ -13,15 +13,19 @@
 ##  GNU General Public License for more details.
 
 ## Info:
-## Implements steps 1 and 2 of the refreshLinks skill
-## (.agents/skills/refreshLinks/SKILL.md):
+## Implements the refreshLinks skill (.agents/skills/refreshLinks/SKILL.md):
 ##   1. download the wikicode of a Polish Wikipedia article,
-##   2. extract all {{Cytuj stronę ...}} templates that have a 'url' parameter
-##      (together with the optional 'data' parameter).
-## Results are printed to STDOUT as tab-separated lines: url<TAB>data
+##   2. extract all {{Cytuj stronę ...}} templates that have a 'url' parameter,
+##      keeping every parameter of the template,
+##   3. write an HTML page (links.html) with a table of the links and print
+##      its path to STDOUT.
+## Table columns: url, data dostępu, data, opublikowany (always present), then
+## every other parameter found in any template, in order of first appearance.
+## A missing or empty parameter is shown as "-"; URL values are clickable.
 
 ## Usage:
-##   perl refreshLinks.pl <article-name>            download and print links
+##   perl refreshLinks.pl <article-name>            download and write links.html
+##   perl refreshLinks.pl -o out.html <article>     write to another file
 ##   perl refreshLinks.pl -s source.txt <article>   also save downloaded wikicode
 ##   perl refreshLinks.pl -f source.txt             parse a local wikicode file
 
@@ -30,41 +34,41 @@ use warnings;
 use utf8;
 use open qw(:std :encoding(UTF-8));
 use Encode qw(decode encode);
+use File::Spec;
 use Getopt::Long;
 use HTTP::Tiny;
 use URI::Escape qw(uri_escape_utf8);
 
+## Columns that are always shown, in this order (see SKILL.md, step 3).
+my @FIXED_COLUMNS = ('url', 'data dostępu', 'data', 'opublikowany');
+
 my ($saveFile, $inputFile);
+my $outFile = 'links.html';
 GetOptions(
-    's|save=s' => \$saveFile,
-    'f|file=s' => \$inputFile,
+    's|save=s'   => \$saveFile,
+    'f|file=s'   => \$inputFile,
+    'o|output=s' => \$outFile,
 ) or usage();
 
-my $wikicode;
+my ($wikicode, $article);
 if (defined $inputFile)
 {
     $wikicode = readFile($inputFile);
 }
 else
 {
-    my $article = shift @ARGV // usage();
+    $article = shift @ARGV // usage();
     $article = decode('UTF-8', $article) unless utf8::is_utf8($article);
+    $article =~ s/_/ /g;
     $wikicode = downloadSource($article);
     writeFile($saveFile, $wikicode) if defined $saveFile;
 }
 
 my @links = extractLinks($wikicode);
+writeFile($outFile, buildHtml($article, \@links));
 
-if (!@links)
-{
-    print "No links found in the source.\n";
-    exit 0;
-}
-
-for my $link (@links)
-{
-    print join("\t", $link->{url}, $link->{data} // ''), "\n";
-}
+print "No links found in the source.\n" unless @links;
+print File::Spec->rel2abs($outFile), "\n";
 
 exit 0;
 
@@ -102,7 +106,9 @@ sub downloadSource
 ## Step 2: extract links
 ## ---------------------------------------------------------------------------
 
-## Returns a list of { url => ..., data => ... } hashes, in source order.
+## Returns a list of hashes, one per template in source order. Each hash maps
+## parameter name (lower-cased, whitespace normalised) to its value, plus
+## '_order' => [names in the order they appear in the template].
 sub extractLinks
 {
     my ($text) = @_;
@@ -117,20 +123,20 @@ sub extractLinks
         $name =~ s/\s+/ /g;
         next unless $name =~ /^cytuj stronę$/i;
 
-        my %param;
+        my (%param, @order);
         for my $p (@parts)
         {
             next unless $p =~ /^\s*([^=]+?)\s*=\s*(.*?)\s*$/s;
-            $param{lc $1} = $2;
+            my ($key, $value) = (lc $1, $2);
+            $key =~ s/\s+/ /g;
+            push @order, $key unless exists $param{$key};
+            $param{$key} = $value;
         }
 
-        my $url = $param{url};
-        next unless defined $url && $url =~ m{^(?:https?:)?//\S+$}i;
+        next unless defined $param{url} && isUrl($param{url});
 
-        my $date = $param{data};
-        $date = undef if defined $date && $date eq '';
-
-        push @result, { url => $url, data => $date };
+        $param{_order} = \@order;
+        push @result, \%param;
     }
     return @result;
 }
@@ -201,8 +207,105 @@ sub splitTopLevel
 }
 
 ## ---------------------------------------------------------------------------
+## Step 3: HTML page
+## ---------------------------------------------------------------------------
+
+## Builds the links.html page: a table with the fixed columns followed by every
+## other parameter found in any template (in order of first appearance).
+sub buildHtml
+{
+    my ($article, $links) = @_;
+
+    my @columns = @FIXED_COLUMNS;
+    my %seen    = map { $_ => 1 } @columns;
+    for my $link (@$links)
+    {
+        for my $key (@{ $link->{_order} })
+        {
+            push @columns, $key unless $seen{$key}++;
+        }
+    }
+
+    my $heading = 'Links';
+    my $title   = 'Links';
+    if (defined $article)
+    {
+        (my $path = $article) =~ s/ /_/g;
+        my $wikiUrl = 'https://pl.wikipedia.org/wiki/'
+                    . uri_escape_utf8($path, '^A-Za-z0-9\-._~()');
+        $heading .= ': <a href="' . htmlEscape($wikiUrl) . '">'
+                  . htmlEscape($article) . '</a>';
+        $title   .= ' – ' . htmlEscape($article);
+    }
+
+    my $content;
+    if (@$links)
+    {
+        $content = "<table>\n<tr>"
+                 . join('', map { '<th>' . htmlEscape($_) . '</th>' } @columns)
+                 . "</tr>\n";
+        for my $link (@$links)
+        {
+            $content .= '<tr>'
+                      . join('', map { '<td>' . htmlCell($link->{$_}) . '</td>' } @columns)
+                      . "</tr>\n";
+        }
+        $content .= "</table>\n";
+    }
+    else
+    {
+        $content = "<p>No links found in the source.</p>\n";
+    }
+
+    return <<"HTML";
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<title>$title</title>
+<style>
+body { font-family: sans-serif; margin: 2em; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #aaa; padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: #eee; }
+</style>
+</head>
+<body>
+<h1>$heading</h1>
+$content</body>
+</html>
+HTML
+}
+
+## One table cell: "-" when missing or empty, a link when the value is a URL,
+## otherwise the escaped value.
+sub htmlCell
+{
+    my ($value) = @_;
+    return '-' if !defined $value || $value eq '';
+    my $text = htmlEscape($value);
+    return isUrl($value) ? qq{<a href="$text">$text</a>} : $text;
+}
+
+## ---------------------------------------------------------------------------
 ## Helpers
 ## ---------------------------------------------------------------------------
+
+sub isUrl
+{
+    my ($value) = @_;
+    return $value =~ m{^(?:https?:)?//\S+$}i;
+}
+
+sub htmlEscape
+{
+    my ($text) = @_;
+    $text =~ s/&/&amp;/g;
+    $text =~ s/</&lt;/g;
+    $text =~ s/>/&gt;/g;
+    $text =~ s/"/&quot;/g;
+    return $text;
+}
 
 sub readFile
 {
@@ -226,9 +329,10 @@ sub usage
 {
     die <<"EOF";
 Usage:
-  $0 <article-name>               download article and print its links
-  $0 -s <out.txt> <article-name>  same, and save the wikicode to a file
-  $0 -f <source.txt>              extract links from a local wikicode file
-Output: one link per line, "url<TAB>data" (data may be empty).
+  $0 <article-name>                download article, write links.html
+  $0 -o <out.html> <article-name>  write the page to another file
+  $0 -s <out.txt> <article-name>   also save the wikicode to a file
+  $0 -f <source.txt>               extract links from a local wikicode file
+Output: HTML page with a table of links; its path is printed to STDOUT.
 EOF
 }
